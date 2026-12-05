@@ -672,7 +672,7 @@ export async function pullWorkspaceFromSupabase(
         id: r.id,
         business_id: r.business_id,
         customer_id: r.customer_id,
-        customer_name: r.customer_name || 'Customer',
+        customer_name: r.customer_name || result.customers?.find((c: any) => c.id === r.customer_id)?.name || 'Customer',
         items: Array.isArray(r.items) ? r.items.map((item: any, index: number) => ({ ...item, id: item.id || item.product_id || `line-${index + 1}` })) : [],
         order_number: r.order_number || undefined,
         subtotal: Number(r.subtotal) || 0,
