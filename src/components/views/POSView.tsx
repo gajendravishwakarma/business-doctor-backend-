@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { buildPosRequestFingerprint, calculatePosTotals, classifyPosBusiness } from '../../lib/pos-utils';
 import { Barcode, CheckCircle2, CreditCard, Minus, Package, Plus, ReceiptText, RefreshCw, Search, ShoppingCart, Trash2 } from 'lucide-react';
 import { useBusinessStore } from '../../lib/store';
 import { getSupabaseClient } from '../../lib/supabase';
 
 type PosProduct = {
   id: string; name: string; sku: string | null; category: string | null;
-  selling_price: number; stock_quantity: number; unit_of_measure?: string | null; status?: string;
+  selling_price: number; stock_quantity: number; unit_of_measure?: string | null; status?: string; kind?: 'product' | 'service'; duration_minutes?: number | null;
 };
 type CartLine = PosProduct & { quantity: number };
 type PosOrder = {
@@ -32,26 +33,47 @@ export const POSView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [lastReceipt, setLastReceipt] = useState<any>(null);
+  const [orderMode, setOrderMode] = useState('dine_in');
+  const [tableNumber, setTableNumber] = useState('');
+  const [guestCount, setGuestCount] = useState('1');
+  const [serviceChannel, setServiceChannel] = useState('walk_in');
+  const [kitchenNote, setKitchenNote] = useState('');
+  const [kitchenTickets, setKitchenTickets] = useState<any[]>([]);
+  const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const currency = business.currency_symbol || '₹';
+  const posMode = classifyPosBusiness(business.business_type, business.industry);
+  const isRestaurant = posMode === 'restaurant';
+  const isRetail = posMode === 'retail';
+  const isSalon = posMode === 'salon';
+  const posTitle = isRestaurant ? 'Restaurant POS & KOT' : isSalon ? 'Salon & Service Counter' : isRetail ? 'Retail POS & Checkout' : 'Business POS & Billing';
+  const productHeading = isRestaurant ? 'Menu items' : isSalon ? 'Services & retail items' : isRetail ? 'Products & variants' : 'Sellable items';
   const load = useCallback(async () => {
     if (!client || !business?.id || !isUuid(business.id)) { setLoading(false); return; }
     setLoading(true); setError('');
     try {
-      const [p, c, o] = await Promise.all([
+      const [p, c, o, svc] = await Promise.all([
         client.from('products').select('id,name,sku,category,selling_price,stock_quantity,unit_of_measure,status')
           .eq('business_id', business.id).neq('status','discontinued').order('name').limit(500),
         client.from('customers').select('id,name,phone').eq('business_id', business.id).order('name').limit(500),
         client.from('orders').select('id,order_number,total,payment_status,order_status,ordered_at,source')
           .eq('business_id', business.id).eq('source','pos').order('ordered_at',{ascending:false}).limit(10),
+        client.from('services').select('id,name,category,price,duration_minutes,status').eq('business_id',business.id).order('name').limit(300),
       ]);
-      for (const result of [p,c,o]) if (result.error) throw result.error;
-      setProducts((p.data || []) as PosProduct[]);
+      for (const result of [p,c,o,svc]) if (result.error) throw result.error;
+      const serviceItems: PosProduct[] = (svc.data || []).filter((item:any)=>!['inactive','archived','discontinued'].includes(String(item.status||'active'))).map((item:any)=>({id:'svc-'+item.id,name:item.name,sku:'SERVICE',category:item.category||'Service',selling_price:Number(item.price||0),stock_quantity:999999,unit_of_measure:'service',status:item.status||'active',kind:'service',duration_minutes:item.duration_minutes}));
+      setProducts([...(p.data || []).map((item:any)=>({...item,kind:'product' as const})),...serviceItems] as PosProduct[]);
       setCustomers((c.data || []) as Array<{id:string;name:string;phone?:string|null}>);
       setRecentSales((o.data || []) as PosOrder[]);
+      if (isRestaurant) {
+        const k = await client.from('kitchen_tickets').select('id,ticket_number,order_mode,table_number,guest_count,kitchen_note,items,status,created_at').eq('business_id', business.id).not('status','in','(served,cancelled)').order('created_at',{ascending:true}).limit(40);
+        if (k.error) throw k.error;
+        setKitchenTickets(k.data || []);
+      } else setKitchenTickets([]);
     } catch (e:any) { setError(e?.message || 'POS data could not be loaded.'); }
     finally { setLoading(false); }
-  }, [client, business?.id]);
+  }, [client, business?.id, isRestaurant]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -61,37 +83,60 @@ export const POSView: React.FC = () => {
     return products.filter(p => [p.name,p.sku,p.category].some(v => String(v || '').toLowerCase().includes(q)));
   }, [products,query]);
 
-  const subtotal = cart.reduce((sum,line) => sum + Number(line.selling_price) * line.quantity, 0);
-  const discountAmount = Math.min(subtotal, Math.max(0, Number(discount) || 0));
-  const taxAmount = Math.round((subtotal - discountAmount) * Math.max(0, Number(taxRate) || 0) * 100) / 10000;
-  const total = Math.max(0, Math.round((subtotal - discountAmount + taxAmount) * 100) / 100);
+  const { subtotal, discountAmount, taxAmount, total } = calculatePosTotals(
+    cart.reduce((sum,line) => sum + Number(line.selling_price) * line.quantity, 0), Number(discount), Number(taxRate)
+  );
 
   const addToCart = (product: PosProduct) => {
     setError(''); setNotice('');
-    if (Number(product.stock_quantity) <= 0) { setError(product.name + ' is out of stock.'); return; }
+    if (product.kind !== 'service' && Number(product.stock_quantity) <= 0) { setError(product.name + ' is out of stock.'); return; }
     setCart(prev => {
       const existing = prev.find(line => line.id === product.id);
       if (existing) return prev.map(line => line.id === product.id
-        ? { ...line, quantity: Math.min(Number(line.stock_quantity), line.quantity + 1) } : line);
+        ? { ...line, quantity: line.kind === 'service' ? line.quantity + 1 : Math.min(Number(line.stock_quantity), line.quantity + 1) } : line);
       return [...prev, { ...product, quantity: 1 }];
     });
   };
 
   const changeQuantity = (id: string, next: number) => {
     setCart(prev => prev.map(line => line.id === id
-      ? { ...line, quantity: Math.max(1, Math.min(Number(line.stock_quantity), next || 1)) } : line));
+      ? { ...line, quantity: line.kind === 'service' ? Math.max(1,next||1) : Math.max(1, Math.min(Number(line.stock_quantity), next || 1)) } : line));
+  };
+
+  const updateKitchenStatus = async (ticketId: string, status: string) => {
+    if (!client || !business?.id) return;
+    const { data, error: updateError } = await client.from('kitchen_tickets').update({ status, updated_at: new Date().toISOString() }).eq('business_id', business.id).eq('id', ticketId).select('id,status').single();
+    if (updateError) { setError('Kitchen ticket could not be updated: ' + updateError.message); return; }
+    setKitchenTickets(prev => prev.map(ticket => ticket.id === ticketId ? { ...ticket, status: data.status } : ticket).filter(ticket => !['served','cancelled'].includes(ticket.status)));
   };
 
   const completeSale = async () => {
     if (!client || !isUuid(business.id)) { setError('Please sign in and select a connected business workspace.'); return; }
     if (!cart.length) { setError('Add at least one product to the cart.'); return; }
     if (paymentMethod === 'credit' && !customerId) { setError('Select a customer before recording a credit sale.'); return; }
-    if (cart.some(line => line.quantity > Number(line.stock_quantity))) { setError('Cart quantity exceeds available stock. Refresh stock and try again.'); return; }
+    if (cart.some(line => line.kind !== 'service' && line.quantity > Number(line.stock_quantity))) { setError('Cart quantity exceeds available stock. Refresh stock and try again.'); return; }
+    if (cart.some(line=>line.kind==='service') && cart.some(line=>line.kind!=='service')) { setError('Please bill services and stock products separately for now.'); return; }
     setSaving(true); setError(''); setNotice('');
+    let saleCommitted = false;
     try {
-      const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID() : 'pos-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-      const { data, error: rpcError } = await client.rpc('create_pos_sale', {
+      const fingerprint = buildPosRequestFingerprint({ businessId: business.id, customerId, cart, discount: discountAmount, taxRate: Number(taxRate)||0, paymentMethod, notes: notes.trim(), orderMode, tableNumber: tableNumber.trim(), guestCount, kitchenNote: kitchenNote.trim(), serviceChannel });
+      if (!pendingRequest.current || pendingRequest.current.fingerprint !== fingerprint) {
+        const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'pos-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+        pendingRequest.current = { fingerprint, key };
+      }
+      const idempotencyKey = pendingRequest.current.key;
+      const isServiceSale = cart.every(line=>line.kind==='service');
+      const rpcName = isServiceSale ? 'create_pos_service_sale_v2' : 'create_pos_sale';
+      const rpcArgs = isServiceSale ? {
+        p_business_id: business.id,
+        p_customer_id: customerId || null,
+        p_items: cart.map(line => ({ service_id: line.id.replace(/^svc-/,''), quantity: line.quantity })),
+        p_payment_method: paymentMethod,
+        p_idempotency_key: idempotencyKey,
+        p_notes: notes.trim() || null,
+        p_discount_amount: discountAmount,
+        p_tax_amount: taxAmount,
+      } : {
         p_business_id: business.id,
         p_customer_id: customerId || null,
         p_items: cart.map(line => ({ product_id: line.id, quantity: line.quantity })),
@@ -100,20 +145,29 @@ export const POSView: React.FC = () => {
         p_payment_method: paymentMethod,
         p_payment_status: paymentMethod === 'credit' ? 'pending' : 'paid',
         p_idempotency_key: idempotencyKey,
-        p_notes: notes.trim() || null,
-      });
+        p_notes: [notes.trim(), isRestaurant ? ('ORDER_TYPE=' + orderMode + '; TABLE=' + (tableNumber.trim() || 'NA') + '; GUESTS=' + guestCount + '; KITCHEN_NOTE=' + kitchenNote.trim()) : ('CHANNEL=' + serviceChannel)].filter(Boolean).join(' | ').slice(0, 500),
+      };
+      const { data, error: rpcError } = await client.rpc(rpcName, rpcArgs);
       if (rpcError) throw rpcError;
       const result = (Array.isArray(data) ? data[0] : data) as any;
       if (!result?.order_id || !result?.order_number) throw new Error('Sale response was incomplete; check recent sales before retrying.');
-      const soldProductIds = cart.map(line => line.id);
-      const refreshedStock = await client.from('products').select('id,stock_quantity').eq('business_id', business.id).in('id', soldProductIds);
-      if (refreshedStock.error) throw refreshedStock.error;
-      (refreshedStock.data || []).forEach((row: any) => updateProduct(row.id, { stock_quantity: Number(row.stock_quantity) }));
+      pendingRequest.current = null;
+      saleCommitted = true;
+      setCart([]); setDiscount('0'); setTaxRate('0'); setNotes(''); setKitchenNote('');
+      const receiptItems = cart.map(line => ({ name: line.name, sku: line.kind==='service' ? 'SERVICE' : line.sku, quantity: line.quantity, unit_price: Number(line.selling_price), line_total: Number(line.selling_price) * line.quantity }));
+      const selectedCustomer = customers.find(c => c.id === customerId);
+      const orderContext = isRestaurant ? { order_mode: orderMode, table_number: tableNumber.trim(), guest_count: guestCount, kitchen_note: kitchenNote.trim() } : { service_channel: serviceChannel };
+      setLastReceipt({ order_number: result.order_number, ordered_at: new Date().toISOString(), customer_name: selectedCustomer?.name || 'Walk-in customer', items: receiptItems, subtotal, discount: discountAmount, tax: taxAmount, total: Number(result.total), payment_method: paymentMethod, payment_status: result.payment_status, notes: notes.trim(), ...orderContext });
+      const soldProductIds = cart.filter(line=>line.kind!=='service').map(line => line.id);
+      if (soldProductIds.length) {
+        const refreshedStock = await client.from('products').select('id,stock_quantity').eq('business_id', business.id).in('id', soldProductIds);
+        if (refreshedStock.error) setError('Sale saved. Stock display refresh is pending: ' + refreshedStock.error.message);
+        else (refreshedStock.data || []).forEach((row: any) => updateProduct(row.id, { stock_quantity: Number(row.stock_quantity) }));
+      }
       setNotice('Sale ' + result.order_number + ' saved. Total ' + currency + Number(result.total).toLocaleString('en-IN') + '. Payment recorded as ' + result.payment_status + '.');
-      setCart([]); setDiscount('0'); setTaxRate('0'); setNotes('');
       await load();
     } catch (e:any) {
-      setError(e?.message || 'Sale could not be saved. No success has been assumed.');
+      setError(saleCommitted ? 'Sale was saved successfully, but a follow-up refresh failed. Check Recent POS Sales before taking any further payment. ' + (e?.message || '') : (e?.message || 'Sale could not be saved. No success has been assumed.'));
     } finally { setSaving(false); }
   };
 
@@ -122,22 +176,22 @@ export const POSView: React.FC = () => {
 
   return <div className="mx-auto max-w-7xl space-y-5 pb-12">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="flex items-center gap-2 text-xl font-bold text-slate-100"><ShoppingCart className="h-5 w-5 text-indigo-400"/> Point of Sale</h1>
-        <p className="mt-1 text-xs text-slate-400">Live billing connected to this business inventory. Stock is deducted in the same database transaction as the sale.</p></div>
+      <div><h1 className="flex items-center gap-2 text-xl font-bold text-slate-100"><ShoppingCart className="h-5 w-5 text-indigo-400"/> {posTitle}</h1>
+        <p className="mt-1 text-xs text-slate-400">{isRestaurant ? 'Dine-in, takeaway and delivery billing with kitchen ticket details and live stock deduction.' : isSalon ? 'Counter billing for retail products and add-ons; appointments and service bookings stay in the booking workflow.' : isRetail ? 'Fast product checkout with SKU/barcode search, customer, discount and stock sync.' : 'Business-specific checkout connected to this workspace inventory.'}</p></div>
       <button onClick={() => void load()} disabled={loading} className="flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300"><RefreshCw className={'h-3.5 w-3.5 '+(loading?'animate-spin':'')}/> Refresh</button>
     </div>
     {error && <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-rose-300">{error}</div>}
     {notice && <div role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-300"><CheckCircle2 className="mr-1 inline h-4 w-4"/>{notice}</div>}
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.9fr)]">
       <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-100">Products</h2><span className="text-xs text-slate-400">{filteredProducts.length} available</span></div>
-        <label className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2"><Search className="h-4 w-4 text-slate-500"/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search product, SKU or scan barcode…" className="w-full bg-transparent text-sm text-slate-100 outline-none placeholder:text-slate-500"/><Barcode className="h-4 w-4 text-slate-500"/></label>
+        <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-100">{productHeading}</h2><span className="text-xs text-slate-400">{filteredProducts.length} available</span></div>
+        <label className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2"><Search className="h-4 w-4 text-slate-500"/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder={isRestaurant ? 'Search menu item, item code or scan barcode…' : 'Search item, SKU or scan barcode…'} className="w-full bg-transparent text-sm text-slate-100 outline-none placeholder:text-slate-500"/><Barcode className="h-4 w-4 text-slate-500"/></label>
         {loading ? <p className="py-8 text-center text-xs text-slate-500">Loading live products…</p> : filteredProducts.length===0 ? <div className="rounded-xl border border-dashed border-slate-700 p-8 text-center text-xs text-slate-500"><Package className="mx-auto mb-2 h-6 w-6"/>No products found. Add products in Inventory & Stock first.</div> :
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredProducts.map(product => <button key={product.id} onClick={()=>addToCart(product)} disabled={Number(product.stock_quantity)<=0} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-left transition hover:border-indigo-500/60 disabled:cursor-not-allowed disabled:opacity-40">
+            {filteredProducts.map(product => <button key={product.id} onClick={()=>addToCart(product)} disabled={product.kind!=='service' && Number(product.stock_quantity)<=0} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-left transition hover:border-indigo-500/60 disabled:cursor-not-allowed disabled:opacity-40">
               <div className="flex items-start justify-between gap-2"><span className="line-clamp-2 text-sm font-semibold text-slate-100">{product.name}</span><Plus className="h-4 w-4 shrink-0 text-indigo-400"/></div>
               <div className="mt-2 text-sm font-bold text-indigo-300">{currency}{Number(product.selling_price||0).toLocaleString('en-IN')}</div>
-              <div className="mt-1 flex justify-between gap-2 text-[11px] text-slate-500"><span>{product.sku || 'No SKU'}</span><span>{Number(product.stock_quantity)} {product.unit_of_measure || 'units'} left</span></div>
+              <div className="mt-1 flex justify-between gap-2 text-[11px] text-slate-500"><span>{product.sku || 'No SKU'}</span><span>{product.kind==='service' ? (product.duration_minutes ? product.duration_minutes+' min service' : 'Service') : Number(product.stock_quantity)+' '+(product.unit_of_measure || 'units')+' left'}</span></div>
             </button>)}
           </div>}
       </section>
@@ -147,10 +201,20 @@ export const POSView: React.FC = () => {
         <label className="block text-xs text-slate-400">Customer (optional for walk-in)
           <select value={customerId} onChange={e=>setCustomerId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"><option value="">Walk-in customer</option>{customers.map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?' · '+c.phone:''}</option>)}</select>
         </label>
+        {isRestaurant ? <div className="space-y-3 rounded-xl border border-amber-500/20 bg-amber-950/10 p-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-amber-200">Restaurant order details</div>
+          <div className="grid grid-cols-3 gap-2">
+            <label className="text-xs text-slate-400">Order type<select value={orderMode} onChange={e=>setOrderMode(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"><option value="dine_in">Dine-in</option><option value="takeaway">Takeaway</option><option value="delivery">Delivery</option></select></label>
+            <label className="text-xs text-slate-400">Table no.<input value={tableNumber} onChange={e=>setTableNumber(e.target.value)} disabled={orderMode!=='dine_in'} placeholder="T-01" maxLength={20} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:opacity-40"/></label>
+            <label className="text-xs text-slate-400">Guests<input type="number" min="1" max="100" value={guestCount} onChange={e=>setGuestCount(String(Math.max(1,Math.min(100,Number(e.target.value)||1))))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"/></label>
+          </div>
+          <label className="block text-xs text-slate-400">Kitchen / preparation note<textarea value={kitchenNote} onChange={e=>setKitchenNote(e.target.value)} maxLength={250} rows={2} placeholder="No onion, less spicy, pack separately…" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"/></label>
+          <p className="text-[10px] text-amber-200/70">Order and preparation details are saved with the sale. Dedicated kitchen display, table management and printer routing are separate modules.</p>
+        </div> : <label className="block text-xs text-slate-400">Sales channel<select value={serviceChannel} onChange={e=>setServiceChannel(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"><option value="walk_in">Walk-in / counter</option><option value="phone">Phone order</option><option value="online">Website / online</option><option value="marketplace">Marketplace</option><option value="whatsapp">WhatsApp</option></select></label>}
         <div className="max-h-[340px] space-y-2 overflow-y-auto">
           {cart.length===0 ? <div className="rounded-xl border border-dashed border-slate-700 p-7 text-center text-xs text-slate-500"><ShoppingCart className="mx-auto mb-2 h-6 w-6"/>Select products to start a bill</div> : cart.map(line=><div key={line.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
             <div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="truncate text-sm font-medium text-slate-100">{line.name}</p><p className="text-[11px] text-slate-500">{currency}{Number(line.selling_price).toLocaleString('en-IN')} each</p></div><button aria-label={'Remove '+line.name} onClick={()=>setCart(prev=>prev.filter(x=>x.id!==line.id))} className="p-1 text-slate-500 hover:text-rose-400"><Trash2 className="h-4 w-4"/></button></div>
-            <div className="mt-2 flex items-center justify-between"><div className="flex items-center gap-2"><button onClick={()=>changeQuantity(line.id,line.quantity-1)} className="rounded-lg border border-slate-700 p-1"><Minus className="h-3 w-3"/></button><span className="min-w-6 text-center text-sm tabular-nums">{line.quantity}</span><button onClick={()=>changeQuantity(line.id,line.quantity+1)} disabled={line.quantity>=Number(line.stock_quantity)} className="rounded-lg border border-slate-700 p-1 disabled:opacity-30"><Plus className="h-3 w-3"/></button></div><strong className="text-sm text-slate-100">{currency}{(line.quantity*Number(line.selling_price)).toLocaleString('en-IN')}</strong></div>
+            <div className="mt-2 flex items-center justify-between"><div className="flex items-center gap-2"><button onClick={()=>changeQuantity(line.id,line.quantity-1)} className="rounded-lg border border-slate-700 p-1"><Minus className="h-3 w-3"/></button><span className="min-w-6 text-center text-sm tabular-nums">{line.quantity}</span><button onClick={()=>changeQuantity(line.id,line.quantity+1)} disabled={line.kind!=='service' && line.quantity>=Number(line.stock_quantity)} className="rounded-lg border border-slate-700 p-1 disabled:opacity-30"><Plus className="h-3 w-3"/></button></div><strong className="text-sm text-slate-100">{currency}{(line.quantity*Number(line.selling_price)).toLocaleString('en-IN')}</strong></div>
           </div>)}
         </div>
         <div className="grid grid-cols-2 gap-2">
@@ -169,9 +233,29 @@ export const POSView: React.FC = () => {
         <p className="text-[10px] leading-relaxed text-slate-500">Cash and non-cash methods are recorded as manually confirmed at the counter. This screen does not verify a UPI/bank/card payment with a payment provider. Online gateway verification is a separate integration.</p>
       </section>
     </div>
+    {lastReceipt && <section className="rounded-2xl border border-emerald-500/30 bg-slate-900/70 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-slate-100">Sale receipt</h2><p className="text-xs text-slate-400">{lastReceipt.order_number} · {new Date(lastReceipt.ordered_at).toLocaleString('en-IN')}</p></div><button onClick={()=>window.print()} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white print:hidden">Print receipt</button></div>
+      <div id="pos-print-receipt" className="rounded-xl bg-white p-5 text-slate-900">
+        <div className="text-center"><h3 className="text-lg font-bold">{business.name || 'Business'}</h3><p className="text-xs">Sales receipt</p><p className="mt-2 text-sm font-semibold">{lastReceipt.order_number}</p><p className="text-xs">{new Date(lastReceipt.ordered_at).toLocaleString('en-IN')}</p></div>
+        <div className="my-3 border-t border-dashed border-slate-400 pt-2 text-xs">Customer: {lastReceipt.customer_name}</div>
+        <table className="w-full text-xs"><thead><tr className="border-b border-slate-300 text-left"><th className="py-2">Item</th><th>Qty</th><th className="text-right">Amount</th></tr></thead><tbody>{lastReceipt.items.map((item:any,i:number)=><tr key={i} className="border-b border-slate-200"><td className="py-2">{item.name}<div className="text-[10px]">{item.sku || ''}</div></td><td>{item.quantity}</td><td className="text-right">{currency}{Number(item.line_total).toLocaleString('en-IN')}</td></tr>)}</tbody></table>
+        <div className="ml-auto mt-3 max-w-xs space-y-1 text-xs"><div className="flex justify-between"><span>Subtotal</span><span>{currency}{lastReceipt.subtotal.toLocaleString('en-IN')}</span></div><div className="flex justify-between"><span>Discount</span><span>-{currency}{lastReceipt.discount.toLocaleString('en-IN')}</span></div><div className="flex justify-between"><span>Tax</span><span>{currency}{lastReceipt.tax.toLocaleString('en-IN')}</span></div><div className="flex justify-between border-t border-slate-400 pt-2 text-sm font-bold"><span>Total</span><span>{currency}{lastReceipt.total.toLocaleString('en-IN')}</span></div></div>
+        <p className="mt-4 text-center text-[10px]">Payment: {lastReceipt.payment_method} · {lastReceipt.payment_status}</p>{isRestaurant && <p className="mt-2 text-center text-[10px]">Order: {lastReceipt.order_mode} · Table: {lastReceipt.table_number || '—'} · Guests: {lastReceipt.guest_count}</p>}{isRestaurant && lastReceipt.kitchen_note && <p className="mt-2 text-xs">Kitchen note: {lastReceipt.kitchen_note}</p>}{lastReceipt.notes && <p className="mt-2 text-xs">Notes: {lastReceipt.notes}</p>}<p className="mt-4 text-center text-[10px]">Thank you for your business</p>
+      </div>
+      <style>{'@media print { body * { visibility: hidden !important; } #pos-print-receipt, #pos-print-receipt * { visibility: visible !important; } #pos-print-receipt { position: absolute; inset: 0; width: 100%; color: #111 !important; background: white !important; } }'}</style>
+    </section>}
     <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
       <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold text-slate-100">Recent POS sales</h2><span className="text-xs text-slate-500">Latest 10</span></div>
       {recentSales.length===0 ? <p className="text-xs text-slate-500">No POS sales recorded yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-xs"><thead className="text-slate-500"><tr><th className="py-2">Bill</th><th>Date</th><th>Payment</th><th>Status</th><th className="text-right">Total</th></tr></thead><tbody>{recentSales.map(s=><tr key={s.id} className="border-t border-slate-800 text-slate-300"><td className="py-3 font-medium">{s.order_number}</td><td>{new Date(s.ordered_at).toLocaleString('en-IN')}</td><td>{s.payment_status}</td><td>{s.order_status}</td><td className="text-right font-semibold">{currency}{Number(s.total||0).toLocaleString('en-IN')}</td></tr>)}</tbody></table></div>}
     </section>
+    {isRestaurant && <section className="rounded-2xl border border-amber-500/20 bg-slate-900/70 p-4">
+      <div className="mb-3 flex items-center justify-between"><div><h2 className="font-semibold text-slate-100">Kitchen Order Tickets (KOT)</h2><p className="text-[11px] text-slate-500">Live pending and preparing tickets for this restaurant</p></div><span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-200">{kitchenTickets.length} active</span></div>
+      {kitchenTickets.length===0 ? <p className="text-xs text-slate-500">No active kitchen tickets. Restaurant POS bills create tickets automatically.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{kitchenTickets.map(ticket=><article key={ticket.id} className="rounded-xl border border-slate-700 bg-slate-950 p-3">
+        <div className="flex items-start justify-between gap-2"><div><p className="text-sm font-bold text-amber-200">{ticket.ticket_number}</p><p className="text-[11px] text-slate-500">{ticket.order_mode?.replace('_',' ')}{ticket.table_number ? ' · Table '+ticket.table_number : ''} · {ticket.guest_count} guest(s)</p></div><span className="text-[10px] text-slate-400">{new Date(ticket.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</span></div>
+        <div className="my-3 space-y-1 text-xs text-slate-200">{(Array.isArray(ticket.items)?ticket.items:[]).map((item:any,index:number)=><div key={index} className="flex justify-between gap-2"><span>{item.name || item.product_name || 'Menu item'}</span><b>×{item.quantity || 1}</b></div>)}</div>
+        {ticket.kitchen_note && <p className="mb-3 rounded-lg bg-amber-950/30 p-2 text-xs text-amber-100">Note: {ticket.kitchen_note}</p>}
+        <div className="flex items-center justify-between gap-2"><span className="text-[10px] uppercase text-slate-500">{ticket.status}</span><select aria-label={'Update kitchen ticket '+ticket.ticket_number} value={ticket.status} onChange={e=>void updateKitchenStatus(ticket.id,e.target.value)} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100"><option value="pending">Pending</option><option value="preparing">Preparing</option><option value="ready">Ready</option><option value="served">Served</option><option value="cancelled">Cancelled</option></select></div>
+      </article>)}</div>}
+    </section>}
   </div>;
 };
