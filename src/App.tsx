@@ -23,6 +23,7 @@ import { AutomationsView } from './components/views/AutomationsView';
 import { ProductsView } from './components/views/ProductsView';
 import { ServicesView } from './components/views/ServicesView';
 import { OrdersView } from './components/views/OrdersView';
+import { POSView } from './components/views/POSView';
 import { BookingsView } from './components/views/BookingsView';
 import { ExpensesView } from './components/views/ExpensesView';
 import { SalesAnalyticsView } from './components/views/SalesAnalyticsView';
@@ -117,6 +118,12 @@ const MainAppContent: React.FC = () => {
         return (
           <ProtectedRoute routeKey="services">
             <ServicesView />
+          </ProtectedRoute>
+        );
+      case 'pos':
+        return (
+          <ProtectedRoute routeKey="pos">
+            <POSView />
           </ProtectedRoute>
         );
       case 'orders':

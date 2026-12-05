@@ -5,6 +5,7 @@ import {
   Sparkles,
   Users,
   ShoppingBag,
+  ShoppingCart,
   X,
   UserPlus,
   Megaphone,
@@ -47,6 +48,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
     { key: 'crm', label: 'CRM Overview', icon: Users },
     { key: 'leads', label: 'Leads & Funnel', icon: UserPlus },
     { key: 'customers', label: 'Customers', icon: Users },
+    { key: 'pos', label: 'POS Billing', icon: ShoppingCart },
     { key: 'orders', label: 'Orders', icon: ShoppingBag },
     { key: 'bookings', label: 'Bookings', icon: CalendarDays },
     { key: 'products', label: 'Products', icon: Package },
@@ -107,13 +109,13 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         </button>
 
         <button
-          onClick={() => onNavigate('orders')}
+          onClick={() => onNavigate('pos')}
           className={`flex flex-col items-center gap-1 p-1 text-[11px] font-medium ${
-            currentModule === 'orders' ? 'text-indigo-400 font-semibold' : 'text-slate-400'
+            currentModule === 'pos' ? 'text-indigo-400 font-semibold' : 'text-slate-400'
           }`}
         >
-          <ShoppingBag className="w-5 h-5" />
-          <span>Orders</span>
+          <ShoppingCart className="w-5 h-5" />
+          <span>POS</span>
         </button>
       </nav>
 

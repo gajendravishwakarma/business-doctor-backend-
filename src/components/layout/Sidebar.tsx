@@ -12,6 +12,7 @@ import {
   Bot,
   Zap,
   ShoppingBag,
+  ShoppingCart,
   CalendarDays,
   Package,
   Scissors,
@@ -96,6 +97,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentModule, onNavigate }) =
     {
       group: 'Sales & Operations',
       items: [
+        { key: 'pos', label: 'POS Billing', icon: ShoppingCart },
         { key: 'orders', label: 'Orders', icon: ShoppingBag },
         { key: 'bookings', label: 'Bookings', icon: CalendarDays },
         { key: 'products', label: 'Products', icon: Package },
