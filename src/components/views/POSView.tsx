@@ -40,6 +40,10 @@ export const POSView: React.FC = () => {
   const [serviceChannel, setServiceChannel] = useState('walk_in');
   const [kitchenNote, setKitchenNote] = useState('');
   const [kitchenTickets, setKitchenTickets] = useState<any[]>([]);
+  const [restaurantTables, setRestaurantTables] = useState<Array<{id:string;table_number:string;seats:number;is_active:boolean}>>([]);
+  const [newTableNumber, setNewTableNumber] = useState('');
+  const [newTableSeats, setNewTableSeats] = useState('2');
+  const [tableSaving, setTableSaving] = useState(false);
   const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const currency = business.currency_symbol || '₹';
@@ -67,10 +71,15 @@ export const POSView: React.FC = () => {
       setCustomers((c.data || []) as Array<{id:string;name:string;phone?:string|null}>);
       setRecentSales((o.data || []) as PosOrder[]);
       if (isRestaurant) {
-        const k = await client.from('kitchen_tickets').select('id,ticket_number,order_mode,table_number,guest_count,kitchen_note,items,status,created_at').eq('business_id', business.id).not('status','in','(served,cancelled)').order('created_at',{ascending:true}).limit(40);
+        const [k,t] = await Promise.all([
+          client.from('kitchen_tickets').select('id,ticket_number,order_mode,table_number,guest_count,kitchen_note,items,status,created_at').eq('business_id', business.id).not('status','in','(served,cancelled)').order('created_at',{ascending:true}).limit(40),
+          client.from('restaurant_tables').select('id,table_number,seats,is_active').eq('business_id',business.id).eq('is_active',true).order('table_number').limit(100),
+        ]);
         if (k.error) throw k.error;
+        if (t.error) throw t.error;
         setKitchenTickets(k.data || []);
-      } else setKitchenTickets([]);
+        setRestaurantTables(t.data || []);
+      } else { setKitchenTickets([]); setRestaurantTables([]); }
     } catch (e:any) { setError(e?.message || 'POS data could not be loaded.'); }
     finally { setLoading(false); }
   }, [client, business?.id, isRestaurant]);
@@ -101,6 +110,16 @@ export const POSView: React.FC = () => {
   const changeQuantity = (id: string, next: number) => {
     setCart(prev => prev.map(line => line.id === id
       ? { ...line, quantity: line.kind === 'service' ? Math.max(1,next||1) : Math.max(1, Math.min(Number(line.stock_quantity), next || 1)) } : line));
+  };
+
+  const saveRestaurantTable = async () => {
+    const table = newTableNumber.trim();
+    if (!client || !business?.id || !table) return;
+    setTableSaving(true); setError('');
+    const { data, error: insertError } = await client.from('restaurant_tables').insert({business_id:business.id,table_number:table,seats:Math.max(1,Math.min(30,Number(newTableSeats)||2))}).select('id,table_number,seats,is_active').single();
+    if (insertError) setError(insertError.code==='23505' ? 'This table number already exists.' : 'Could not add table: '+insertError.message);
+    else { setRestaurantTables(prev=>[...prev,data].sort((a,b)=>a.table_number.localeCompare(b.table_number,undefined,{numeric:true}))); setTableNumber(data.table_number); setNewTableNumber(''); setNotice('Table '+data.table_number+' added.'); }
+    setTableSaving(false);
   };
 
   const updateKitchenStatus = async (ticketId: string, status: string) => {
@@ -205,11 +224,16 @@ export const POSView: React.FC = () => {
           <div className="text-xs font-semibold uppercase tracking-wide text-amber-200">Restaurant order details</div>
           <div className="grid grid-cols-3 gap-2">
             <label className="text-xs text-slate-400">Order type<select value={orderMode} onChange={e=>setOrderMode(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"><option value="dine_in">Dine-in</option><option value="takeaway">Takeaway</option><option value="delivery">Delivery</option></select></label>
-            <label className="text-xs text-slate-400">Table no.<input value={tableNumber} onChange={e=>setTableNumber(e.target.value)} disabled={orderMode!=='dine_in'} placeholder="T-01" maxLength={20} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:opacity-40"/></label>
+            <label className="text-xs text-slate-400">Table no.<input list="restaurant-table-options" value={tableNumber} onChange={e=>setTableNumber(e.target.value)} disabled={orderMode!=='dine_in'} placeholder="T-01" maxLength={20} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:opacity-40"/><datalist id="restaurant-table-options">{restaurantTables.map(table=><option key={table.id} value={table.table_number}>{table.seats} seats</option>)}</datalist></label>
             <label className="text-xs text-slate-400">Guests<input type="number" min="1" max="100" value={guestCount} onChange={e=>setGuestCount(String(Math.max(1,Math.min(100,Number(e.target.value)||1))))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"/></label>
           </div>
           <label className="block text-xs text-slate-400">Kitchen / preparation note<textarea value={kitchenNote} onChange={e=>setKitchenNote(e.target.value)} maxLength={250} rows={2} placeholder="No onion, less spicy, pack separately…" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"/></label>
-          <p className="text-[10px] text-amber-200/70">Order and preparation details are saved with the sale. Dedicated kitchen display, table management and printer routing are separate modules.</p>
+          <div className="rounded-lg border border-slate-700 bg-slate-950/70 p-2">
+            <p className="mb-2 text-[11px] font-semibold text-slate-300">Restaurant table setup</p>
+            <div className="flex gap-2"><input value={newTableNumber} onChange={e=>setNewTableNumber(e.target.value)} maxLength={20} placeholder="Add table e.g. T-01" className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100"/><input type="number" min="1" max="30" value={newTableSeats} onChange={e=>setNewTableSeats(e.target.value)} aria-label="Table seats" className="w-16 rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100"/><button type="button" onClick={()=>void saveRestaurantTable()} disabled={tableSaving||!newTableNumber.trim()} className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">{tableSaving?'Saving…':'Add'}</button></div>
+            <p className="mt-2 text-[10px] text-slate-500">{restaurantTables.length} active tables configured. You can also enter a temporary table number above.</p>
+          </div>
+          <p className="text-[10px] text-amber-200/70">Orders create kitchen tickets automatically after their line items are saved. Kitchen staff can move tickets through preparation and service states.</p>
         </div> : <label className="block text-xs text-slate-400">Sales channel<select value={serviceChannel} onChange={e=>setServiceChannel(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"><option value="walk_in">Walk-in / counter</option><option value="phone">Phone order</option><option value="online">Website / online</option><option value="marketplace">Marketplace</option><option value="whatsapp">WhatsApp</option></select></label>}
         <div className="max-h-[340px] space-y-2 overflow-y-auto">
           {cart.length===0 ? <div className="rounded-xl border border-dashed border-slate-700 p-7 text-center text-xs text-slate-500"><ShoppingCart className="mx-auto mb-2 h-6 w-6"/>Select products to start a bill</div> : cart.map(line=><div key={line.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
