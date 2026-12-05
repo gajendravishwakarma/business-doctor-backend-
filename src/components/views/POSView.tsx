@@ -44,6 +44,7 @@ export const POSView: React.FC = () => {
   const [newTableNumber, setNewTableNumber] = useState('');
   const [newTableSeats, setNewTableSeats] = useState('2');
   const [tableSaving, setTableSaving] = useState(false);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const currency = business.currency_symbol || '₹';
@@ -127,6 +128,28 @@ export const POSView: React.FC = () => {
     const { data, error: updateError } = await client.from('kitchen_tickets').update({ status, updated_at: new Date().toISOString() }).eq('business_id', business.id).eq('id', ticketId).select('id,status').single();
     if (updateError) { setError('Kitchen ticket could not be updated: ' + updateError.message); return; }
     setKitchenTickets(prev => prev.map(ticket => ticket.id === ticketId ? { ...ticket, status: data.status } : ticket).filter(ticket => !['served','cancelled'].includes(ticket.status)));
+  };
+
+
+  const cancelPendingOrder = async (order: PosOrder) => {
+    if (!client || !business?.id || order.payment_status !== 'pending') return;
+    const reason = window.prompt('Cancellation reason (required, 3–300 characters):', 'Customer cancelled before payment');
+    if (reason === null) return;
+    if (reason.trim().length < 3 || reason.trim().length > 300) { setError('Enter a cancellation reason between 3 and 300 characters.'); return; }
+    if (!window.confirm('Cancel ' + order.order_number + '? Its stock will be restored. Paid bills cannot be cancelled here.')) return;
+    setCancellingOrderId(order.id); setError(''); setNotice('');
+    try {
+      const { data, error: rpcError } = await client.rpc('cancel_pos_pending_order', {
+        p_business_id: business.id, p_order_id: order.id, p_reason: reason.trim(),
+      });
+      if (rpcError) throw rpcError;
+      const result = (Array.isArray(data) ? data[0] : data) as any;
+      if (!result?.cancelled) throw new Error('Cancellation response was incomplete.');
+      setNotice('Bill ' + order.order_number + ' cancelled. Stock restoration and audit record saved.');
+      await load();
+    } catch (e:any) {
+      setError(e?.message || 'Order cancellation failed. No change has been assumed.');
+    } finally { setCancellingOrderId(null); }
   };
 
   const completeSale = async () => {
@@ -270,7 +293,7 @@ export const POSView: React.FC = () => {
     </section>}
     <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
       <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold text-slate-100">Recent POS sales</h2><span className="text-xs text-slate-500">Latest 10</span></div>
-      {recentSales.length===0 ? <p className="text-xs text-slate-500">No POS sales recorded yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-xs"><thead className="text-slate-500"><tr><th className="py-2">Bill</th><th>Date</th><th>Payment</th><th>Status</th><th className="text-right">Total</th></tr></thead><tbody>{recentSales.map(s=><tr key={s.id} className="border-t border-slate-800 text-slate-300"><td className="py-3 font-medium">{s.order_number}</td><td>{new Date(s.ordered_at).toLocaleString('en-IN')}</td><td>{s.payment_status}</td><td>{s.order_status}</td><td className="text-right font-semibold">{currency}{Number(s.total||0).toLocaleString('en-IN')}</td></tr>)}</tbody></table></div>}
+      {recentSales.length===0 ? <p className="text-xs text-slate-500">No POS sales recorded yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-xs"><thead className="text-slate-500"><tr><th className="py-2">Bill</th><th>Date</th><th>Payment</th><th>Status</th><th className="text-right">Total</th><th>Action</th></tr></thead><tbody>{recentSales.map(s=><tr key={s.id} className="border-t border-slate-800 text-slate-300"><td className="py-3 font-medium">{s.order_number}</td><td>{new Date(s.ordered_at).toLocaleString('en-IN')}</td><td>{s.payment_status}</td><td>{s.order_status}</td><td className="text-right font-semibold">{currency}{Number(s.total||0).toLocaleString('en-IN')}</td><td className="text-right">{s.payment_status==='pending' && s.order_status!=='cancelled' ? <button type="button" onClick={()=>void cancelPendingOrder(s)} disabled={cancellingOrderId===s.id} className="rounded-lg border border-rose-500/40 px-2 py-1 text-[11px] text-rose-300 disabled:opacity-50">{cancellingOrderId===s.id?'Cancelling…':'Cancel bill'}</button> : <span className="text-[10px] text-slate-500">{s.payment_status==='paid'?'Paid · refund workflow required':'—'}</span>}</td></tr>)}</tbody></table></div>}
     </section>
     {isRestaurant && <section className="rounded-2xl border border-amber-500/20 bg-slate-900/70 p-4">
       <div className="mb-3 flex items-center justify-between"><div><h2 className="font-semibold text-slate-100">Kitchen Order Tickets (KOT)</h2><p className="text-[11px] text-slate-500">Live pending and preparing tickets for this restaurant</p></div><span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-200">{kitchenTickets.length} active</span></div>
