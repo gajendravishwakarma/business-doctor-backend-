@@ -47,7 +47,9 @@ end;
 $$;
 revoke all on function public.create_kitchen_ticket_from_pos_order() from public, anon, authenticated;
 drop trigger if exists trg_create_kitchen_ticket_from_pos_order on public.orders;
-create trigger trg_create_kitchen_ticket_from_pos_order after insert on public.orders
+-- POS creates the order header first, then persists order.items. Listen to both
+-- events so the KOT is created only after the bill's line items are available.
+create trigger trg_create_kitchen_ticket_from_pos_order after insert or update of items on public.orders
 for each row execute function public.create_kitchen_ticket_from_pos_order();
 create index if not exists kitchen_tickets_business_status_created_idx on public.kitchen_tickets(business_id,status,created_at);
 create index if not exists order_items_order_id_idx on public.order_items(order_id);
