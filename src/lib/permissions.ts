@@ -18,6 +18,7 @@ export type AppRoute =
   | 'ai_agents'
   | 'agents'
   | 'automations'
+  | 'pos'
   | 'orders'
   | 'bookings'
   | 'products'
@@ -84,6 +85,7 @@ export const ROUTE_PERMISSIONS: Record<string, UserRole[]> = {
   ai_agents: ['owner', 'manager'],
   agents: ['owner', 'manager'],
   automations: ['owner', 'manager'],
+  pos: ['owner', 'manager', 'staff'],
   orders: ['owner', 'manager', 'staff'],
   bookings: ['owner', 'manager', 'staff'],
   products: ['owner', 'manager', 'staff'],
