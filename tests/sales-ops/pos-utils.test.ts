@@ -12,7 +12,7 @@ describe('POS calculation and business routing', () => {
     expect(classifyPosBusiness('Food & Beverage','Restaurant')).toBe('restaurant');
     expect(classifyPosBusiness('Beauty','Salon')).toBe('salon');
     expect(classifyPosBusiness('Fashion','Retail')).toBe('retail');
-    expect(classifyPosBusiness('Other','Consulting')).toBe('salon');
+    expect(classifyPosBusiness('Other','Consulting')).toBe('general');
   });
   it('produces the same retry fingerprint for identical carts independent of line order', () => {
     const base={businessId:'biz-1',customerId:'cust-1',cart:[{id:'b',quantity:1},{id:'a',quantity:2}],discount:5,taxRate:5,paymentMethod:'cash',notes:'',orderMode:'dine_in',tableNumber:'T1',guestCount:'2'};
