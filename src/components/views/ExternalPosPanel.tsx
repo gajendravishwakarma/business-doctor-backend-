@@ -5,6 +5,7 @@ import { getSupabaseClient } from '../../lib/supabase';
 type Props = { businessId: string; currency?: string };
 type Connection = { id: string; provider: string; display_name: string; status: string; external_account_id?: string | null; last_synced_at?: string | null; last_error?: string | null };
 type Outlet = { id:string; name:string; code:string; is_default:boolean };
+type ImportedSale = { id:string; external_sale_id:string; total:number; currency:string; payment_method?:string|null; reconciliation_status:string; external_ordered_at?:string|null; received_at:string; canonical_order_id?:string|null };
 
 const providers = [
   { group: 'Restaurant POS', values: [['petpooja','Petpooja'],['posist','Posist'],['rista','Rista']] },
@@ -15,6 +16,8 @@ const providers = [
 export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR' }) => {
   const client = getSupabaseClient();
   const [connections,setConnections] = useState<Connection[]>([]);
+  const [sales,setSales] = useState<ImportedSale[]>([]);
+  const [matchOrderId,setMatchOrderId] = useState('');
   const [outlets,setOutlets] = useState<Outlet[]>([]);
   const [outletId,setOutletId] = useState('');
   const [provider,setProvider] = useState('petpooja');
@@ -34,6 +37,9 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     if (loadError) { setError(loadError.message); return; }
     const rows = (data || []) as Connection[];
     setConnections(rows);
+    const saleResult = await client.from('external_pos_sales_inbox').select('id,external_sale_id,total,currency,payment_method,reconciliation_status,external_ordered_at,received_at,canonical_order_id').eq('business_id',businessId).order('received_at',{ascending:false}).limit(100);
+    if (saleResult.error) { setError(saleResult.error.message); return; }
+    setSales((saleResult.data || []) as ImportedSale[]);
     const outletResult = await client.from('outlets').select('id,name,code,is_default').eq('business_id',businessId).eq('status','active').order('is_default',{ascending:false}).order('name');
     if (outletResult.error) { setError(outletResult.error.message); return; }
     const outletRows = (outletResult.data || []) as Outlet[];
@@ -62,6 +68,17 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     finally { setSaving(false); }
   };
 
+  const reviewSale = async (saleId:string,status:'matched'|'ignored'|'needs_review') => {
+    if (!client) return;
+    setError('');
+    const canonicalOrderId = status==='matched'?matchOrderId.trim():null;
+    if(status==='matched' && !canonicalOrderId) { setError('Enter the internal order UUID to match this imported bill.'); return; }
+    const {error:reviewError}=await client.rpc('review_external_pos_sale',{p_business_id:businessId,p_external_sale_row_id:saleId,p_status:status,p_canonical_order_id:canonicalOrderId});
+    if(reviewError) { setError(reviewError.message); return; }
+    setMatchOrderId('');
+    await load();
+  };
+
   const importFile = async (file?: File) => {
     if (!file || !client) return;
     if (!selectedId) { setError('Create or select a POS connection first.'); return; }
@@ -79,9 +96,9 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
         return '';
       };
       const sales = rows.map((row,index)=>{
-        const number = (keys:string[]) => {
+        const number = (keys:string[],missingAsNull=false) => {
           const raw=String(pick(row,keys)).replace(/[,₹\\s]/g,'');
-          if(!raw) return 0;
+          if(!raw) return missingAsNull?null:0;
           const parsed=Number(raw);
           return Number.isFinite(parsed)?parsed:null;
         };
@@ -89,7 +106,7 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
         const parsedDate=rawDate?new Date(String(rawDate)):null;
         return {
           external_sale_id:String(pick(row,['external_sale_id','sale_id','bill_no','bill_number','invoice_no','invoice_number','order_id','order_number'])).trim(),
-          total:number(['total','grand_total','net_amount','amount','bill_amount']),
+          total:number(['total','grand_total','net_amount','amount','bill_amount'],true),
           subtotal:number(['subtotal','sub_total','gross_amount']),
           discount:number(['discount','discount_amount']),
           tax:number(['tax','gst','tax_amount','gst_amount']),
@@ -126,6 +143,11 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
       <label className="cursor-pointer rounded-lg border border-slate-600 px-4 py-2 text-xs text-slate-200 hover:bg-slate-800">{importing?'Importing…':'Import CSV / Excel'}<input type="file" accept=".csv,.xlsx,.xls" disabled={importing || !selectedId} onChange={e=>{const file=e.target.files?.[0];if(file)void importFile(file);e.currentTarget.value='';}} className="hidden"/></label>
     </div>
     {connections.length>0 && <div className="grid gap-2 md:grid-cols-2">{connections.map(item=><div key={item.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs"><div className="flex justify-between gap-2"><b className="text-slate-200">{item.display_name}</b><span className="text-amber-300">{item.status}</span></div><p className="mt-1 text-slate-500">{item.provider}{item.external_account_id?' · '+item.external_account_id:''}</p><p className="mt-1 text-[10px] text-slate-600">{item.last_synced_at?'Last import: '+new Date(item.last_synced_at).toLocaleString('en-IN'):'No import yet'}</p></div>)}</div>}
+    {sales.length>0 && <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-200">Imported sales · reconciliation inbox</h3><span className="text-[10px] text-slate-500">Latest 100 records</span></div>
+      <div className="overflow-x-auto rounded-lg border border-slate-800"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-slate-950 text-slate-500"><tr><th className="p-2">External bill</th><th>Bill date</th><th>Payment</th><th className="text-right">Total</th><th>Status</th><th>Review</th></tr></thead><tbody>{sales.map(sale=><tr key={sale.id} className="border-t border-slate-800 text-slate-300"><td className="p-2 font-medium">{sale.external_sale_id}</td><td>{sale.external_ordered_at?new Date(sale.external_ordered_at).toLocaleString('en-IN'):'—'}</td><td>{sale.payment_method||'—'}</td><td className="text-right">{sale.currency} {Number(sale.total).toLocaleString('en-IN')}</td><td className="text-amber-300">{sale.reconciliation_status}</td><td><div className="flex flex-wrap gap-1">{sale.reconciliation_status!=='ignored' && <button type="button" onClick={()=>void reviewSale(sale.id,'ignored')} className="rounded border border-slate-700 px-2 py-1 text-[10px]">Ignore</button>}{sale.reconciliation_status!=='needs_review' && <button type="button" onClick={()=>void reviewSale(sale.id,'needs_review')} className="rounded border border-amber-500/30 px-2 py-1 text-[10px] text-amber-200">Review</button>}{sale.reconciliation_status!=='matched' && <button type="button" onClick={()=>void reviewSale(sale.id,'matched')} className="rounded border border-emerald-500/30 px-2 py-1 text-[10px] text-emerald-200">Match</button>}</div></td></tr>)}</tbody></table></div>
+      <label className="block max-w-lg text-[10px] text-slate-500">Internal Business Doctor order UUID (required before using Match)<input value={matchOrderId} onChange={e=>setMatchOrderId(e.target.value)} placeholder="Paste existing order UUID" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"/></label>
+    </div>}
     {report && <div role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-xs text-emerald-200">{report.message || 'Import complete: '+(report.inserted||0)+' new rows, '+(report.duplicates||0)+' duplicates, '+(report.rejected||0)+' rejected. Reconciliation is required before accounting import.'}</div>}
   </section>;
 };
