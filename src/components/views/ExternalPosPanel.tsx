@@ -6,6 +6,7 @@ type Props = { businessId: string; currency?: string };
 type Connection = { id: string; provider: string; display_name: string; status: string; external_account_id?: string | null; last_synced_at?: string | null; last_error?: string | null };
 type Outlet = { id:string; name:string; code:string; is_default:boolean };
 type ImportedSale = { id:string; external_sale_id:string; total:number; currency:string; payment_method?:string|null; reconciliation_status:string; external_ordered_at?:string|null; received_at:string; canonical_order_id?:string|null };
+type InternalOrder = { id:string; order_number:string; total:number };
 
 const providers = [
   { group: 'Restaurant POS', values: [['petpooja','Petpooja'],['posist','Posist'],['rista','Rista']] },
@@ -17,6 +18,7 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
   const client = getSupabaseClient();
   const [connections,setConnections] = useState<Connection[]>([]);
   const [sales,setSales] = useState<ImportedSale[]>([]);
+  const [internalOrders,setInternalOrders] = useState<InternalOrder[]>([]);
   const [matchOrderId,setMatchOrderId] = useState('');
   const [outlets,setOutlets] = useState<Outlet[]>([]);
   const [outletId,setOutletId] = useState('');
@@ -40,6 +42,9 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     const saleResult = await client.from('external_pos_sales_inbox').select('id,external_sale_id,total,currency,payment_method,reconciliation_status,external_ordered_at,received_at,canonical_order_id').eq('business_id',businessId).order('received_at',{ascending:false}).limit(100);
     if (saleResult.error) { setError(saleResult.error.message); return; }
     setSales((saleResult.data || []) as ImportedSale[]);
+    const orderResult = await client.from('orders').select('id,order_number,total').eq('business_id',businessId).eq('source','pos').order('ordered_at',{ascending:false}).limit(100);
+    if (orderResult.error) { setError(orderResult.error.message); return; }
+    setInternalOrders((orderResult.data || []) as InternalOrder[]);
     const outletResult = await client.from('outlets').select('id,name,code,is_default').eq('business_id',businessId).eq('status','active').order('is_default',{ascending:false}).order('name');
     if (outletResult.error) { setError(outletResult.error.message); return; }
     const outletRows = (outletResult.data || []) as Outlet[];
@@ -146,7 +151,7 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     {sales.length>0 && <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-200">Imported sales · reconciliation inbox</h3><span className="text-[10px] text-slate-500">Latest 100 records</span></div>
       <div className="overflow-x-auto rounded-lg border border-slate-800"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-slate-950 text-slate-500"><tr><th className="p-2">External bill</th><th>Bill date</th><th>Payment</th><th className="text-right">Total</th><th>Status</th><th>Review</th></tr></thead><tbody>{sales.map(sale=><tr key={sale.id} className="border-t border-slate-800 text-slate-300"><td className="p-2 font-medium">{sale.external_sale_id}</td><td>{sale.external_ordered_at?new Date(sale.external_ordered_at).toLocaleString('en-IN'):'—'}</td><td>{sale.payment_method||'—'}</td><td className="text-right">{sale.currency} {Number(sale.total).toLocaleString('en-IN')}</td><td className="text-amber-300">{sale.reconciliation_status}</td><td><div className="flex flex-wrap gap-1">{sale.reconciliation_status!=='ignored' && <button type="button" onClick={()=>void reviewSale(sale.id,'ignored')} className="rounded border border-slate-700 px-2 py-1 text-[10px]">Ignore</button>}{sale.reconciliation_status!=='needs_review' && <button type="button" onClick={()=>void reviewSale(sale.id,'needs_review')} className="rounded border border-amber-500/30 px-2 py-1 text-[10px] text-amber-200">Review</button>}{sale.reconciliation_status!=='matched' && <button type="button" onClick={()=>void reviewSale(sale.id,'matched')} className="rounded border border-emerald-500/30 px-2 py-1 text-[10px] text-emerald-200">Match</button>}</div></td></tr>)}</tbody></table></div>
-      <label className="block max-w-lg text-[10px] text-slate-500">Internal Business Doctor order UUID (required before using Match)<input value={matchOrderId} onChange={e=>setMatchOrderId(e.target.value)} placeholder="Paste existing order UUID" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"/></label>
+      <label className="block max-w-lg text-[10px] text-slate-500">Internal POS bill to match (bill total must be equal)<select value={matchOrderId} onChange={e=>setMatchOrderId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"><option value="">Choose internal bill</option>{internalOrders.map(order=><option key={order.id} value={order.id}>{order.order_number} · {currency} {Number(order.total).toLocaleString('en-IN')} · {order.id.slice(0,8)}</option>)}</select></label>
     </div>}
     {report && <div role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-xs text-emerald-200">{report.message || 'Import complete: '+(report.inserted||0)+' new rows, '+(report.duplicates||0)+' duplicates, '+(report.rejected||0)+' rejected. Reconciliation is required before accounting import.'}</div>}
   </section>;
