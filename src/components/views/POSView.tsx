@@ -73,14 +73,18 @@ export const POSView: React.FC = () => {
       ]);
       for (const result of [p,c,o,svc]) if (result.error) throw result.error;
       const serviceItems: PosProduct[] = (svc.data || []).filter((item:any)=>!['inactive','archived','discontinued'].includes(String(item.status||'active'))).map((item:any)=>({id:'svc-'+item.id,name:item.name,sku:'SERVICE',category:item.category||'Service',selling_price:Number(item.price||0),stock_quantity:999999,unit_of_measure:'service',status:item.status||'active',kind:'service',duration_minutes:item.duration_minutes}));
-      setProducts([...(p.data || []).map((item:any)=>({...item,kind:'product' as const})),...serviceItems] as PosProduct[]);
       setCustomers((c.data || []) as Array<{id:string;name:string;phone?:string|null}>);
       setRecentSales((o.data || []) as PosOrder[]);
       const outletResult = await client.from('outlets').select('id,name,code,is_default')
         .eq('business_id',business.id).eq('status','active').order('is_default',{ascending:false}).order('name');
       if (outletResult.error) throw outletResult.error;
       setOutlets(outletResult.data || []);
-      setSelectedOutletId(current => current || outletResult.data?.find((x:any)=>x.is_default)?.id || outletResult.data?.[0]?.id || '');
+      const activeOutletId = selectedOutletId || outletResult.data?.find((x:any)=>x.is_default)?.id || outletResult.data?.[0]?.id || '';
+      setSelectedOutletId(current => current || activeOutletId);
+      const outletStock = activeOutletId ? await client.from('outlet_inventory').select('product_id,quantity_on_hand,quantity_reserved').eq('business_id',business.id).eq('outlet_id',activeOutletId) : {data:[],error:null};
+      if (outletStock.error) throw outletStock.error;
+      const stockByProduct = new Map((outletStock.data || []).map((row:any)=>[row.product_id,Math.max(0,Number(row.quantity_on_hand||0)-Number(row.quantity_reserved||0))]));
+      setProducts([...(p.data || []).map((item:any)=>({...item,stock_quantity:stockByProduct.get(item.id) ?? 0,kind:'product' as const})),...serviceItems] as PosProduct[]);
       if (isRestaurant) {
         const [k,t] = await Promise.all([
           client.from('kitchen_tickets').select('id,ticket_number,order_mode,table_number,guest_count,kitchen_note,items,status,created_at').eq('business_id', business.id).not('status','in','(served,cancelled)').order('created_at',{ascending:true}).limit(40),
@@ -93,7 +97,7 @@ export const POSView: React.FC = () => {
       } else { setKitchenTickets([]); setRestaurantTables([]); }
     } catch (e:any) { setError(e?.message || 'POS data could not be loaded.'); }
     finally { setLoading(false); }
-  }, [client, business?.id, isRestaurant]);
+  }, [client, business?.id, isRestaurant, selectedOutletId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -252,7 +256,7 @@ export const POSView: React.FC = () => {
         <p className="mt-1 text-xs text-slate-400">{isRestaurant ? 'Dine-in, takeaway and delivery billing with kitchen ticket details and live stock deduction.' : isSalon ? 'Counter billing for retail products and add-ons; appointments and service bookings stay in the booking workflow.' : isRetail ? 'Fast product checkout with SKU/barcode search, customer, discount and stock sync.' : 'Business-specific checkout connected to this workspace inventory.'}</p></div>
       <button onClick={() => void load()} disabled={loading} className="flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300"><RefreshCw className={'h-3.5 w-3.5 '+(loading?'animate-spin':'')}/> Refresh</button>
     </div>
-    {outlets.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3"><label className="text-xs text-slate-400">Active branch / outlet<select value={selectedOutletId} onChange={e=>setSelectedOutletId(e.target.value)} className="ml-2 min-w-[180px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">{outlets.map(outlet=><option key={outlet.id} value={outlet.id}>{outlet.name} · {outlet.code}{outlet.is_default?' (Default)':''}</option>)}</select></label><span className="text-[10px] text-slate-500">New bills and stock movements are tagged to this outlet.</span></div>}
+    {outlets.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3"><label className="text-xs text-slate-400">Active branch / outlet<select value={selectedOutletId} onChange={e=>{setCart([]);setSelectedOutletId(e.target.value);}} className="ml-2 min-w-[180px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">{outlets.map(outlet=><option key={outlet.id} value={outlet.id}>{outlet.name} · {outlet.code}{outlet.is_default?' (Default)':''}</option>)}</select></label><span className="text-[10px] text-slate-500">New bills and stock movements are tagged to this outlet.</span></div>}
     {error && <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-rose-300">{error}</div>}
     {notice && <div role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-300"><CheckCircle2 className="mr-1 inline h-4 w-4"/>{notice}</div>}
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.9fr)]">
