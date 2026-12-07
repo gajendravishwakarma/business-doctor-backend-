@@ -5,6 +5,7 @@ import { useBusinessStore } from '../../lib/store';
 import { getSupabaseClient } from '../../lib/supabase';
 import { ExternalPosPanel } from './ExternalPosPanel';
 import { OfflinePosQueue } from './OfflinePosQueue';
+import { OutletStockPanel } from './OutletStockPanel';
 
 type PosProduct = {
   id: string; name: string; sku: string | null; category: string | null;
@@ -326,6 +327,7 @@ export const POSView: React.FC = () => {
       {recentSales.length===0 ? <p className="text-xs text-slate-500">No POS sales recorded yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-xs"><thead className="text-slate-500"><tr><th className="py-2">Bill</th><th>Date</th><th>Payment</th><th>Status</th><th className="text-right">Total</th><th>Action</th></tr></thead><tbody>{recentSales.map(s=><tr key={s.id} className="border-t border-slate-800 text-slate-300"><td className="py-3 font-medium">{s.order_number}</td><td>{new Date(s.ordered_at).toLocaleString('en-IN')}</td><td>{s.payment_status}</td><td>{s.order_status}</td><td className="text-right font-semibold">{currency}{Number(s.total||0).toLocaleString('en-IN')}</td><td className="text-right">{s.payment_status==='pending' && s.order_status!=='cancelled' ? <button type="button" onClick={()=>void cancelPendingOrder(s)} disabled={cancellingOrderId===s.id} className="rounded-lg border border-rose-500/40 px-2 py-1 text-[11px] text-rose-300 disabled:opacity-50">{cancellingOrderId===s.id?'Cancelling…':'Cancel bill'}</button> : <span className="text-[10px] text-slate-500">{s.payment_status==='paid'?'Paid · refund workflow required':'—'}</span>}</td></tr>)}</tbody></table></div>}
     </section>
     <OfflinePosQueue businessId={business.id} />
+    <OutletStockPanel businessId={business.id} />
     <ExternalPosPanel businessId={business.id} currency={business.currency || "INR"} />
     {isRestaurant && <section className="rounded-2xl border border-amber-500/20 bg-slate-900/70 p-4">
       <div className="mb-3 flex items-center justify-between"><div><h2 className="font-semibold text-slate-100">Kitchen Order Tickets (KOT)</h2><p className="text-[11px] text-slate-500">Live pending and preparing tickets for this restaurant</p></div><span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-200">{kitchenTickets.length} active</span></div>
