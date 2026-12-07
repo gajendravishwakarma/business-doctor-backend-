@@ -4,6 +4,7 @@ import { getSupabaseClient } from '../../lib/supabase';
 
 type Props = { businessId: string; currency?: string };
 type Connection = { id: string; provider: string; display_name: string; status: string; external_account_id?: string | null; last_synced_at?: string | null; last_error?: string | null };
+type Outlet = { id:string; name:string; code:string; is_default:boolean };
 
 const providers = [
   { group: 'Restaurant POS', values: [['petpooja','Petpooja'],['posist','Posist'],['rista','Rista']] },
@@ -14,6 +15,8 @@ const providers = [
 export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR' }) => {
   const client = getSupabaseClient();
   const [connections,setConnections] = useState<Connection[]>([]);
+  const [outlets,setOutlets] = useState<Outlet[]>([]);
+  const [outletId,setOutletId] = useState('');
   const [provider,setProvider] = useState('petpooja');
   const [displayName,setDisplayName] = useState('');
   const [accountId,setAccountId] = useState('');
@@ -31,6 +34,11 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     if (loadError) { setError(loadError.message); return; }
     const rows = (data || []) as Connection[];
     setConnections(rows);
+    const outletResult = await client.from('outlets').select('id,name,code,is_default').eq('business_id',businessId).eq('status','active').order('is_default',{ascending:false}).order('name');
+    if (outletResult.error) { setError(outletResult.error.message); return; }
+    const outletRows = (outletResult.data || []) as Outlet[];
+    setOutlets(outletRows);
+    setOutletId(current => current || outletRows.find(item=>item.is_default)?.id || outletRows[0]?.id || '');
     setSelectedId(current => current || rows[0]?.id || '');
   },[client,businessId]);
 
@@ -42,7 +50,7 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     try {
       const {data,error:rpcError} = await client.rpc('register_external_pos_connection',{
         p_business_id:businessId,p_provider:provider,p_display_name:displayName.trim(),
-        p_external_account_id:accountId.trim() || null,p_outlet_id:null,p_credential_ref:null,
+        p_external_account_id:accountId.trim() || null,p_outlet_id:outletId || null,p_credential_ref:null,
         p_field_mapping:{import_mode:'csv_or_provider_adapter',currency},
       });
       if (rpcError) throw rpcError;
@@ -106,6 +114,7 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
   return <section className="space-y-4 rounded-2xl border border-cyan-500/20 bg-slate-900/70 p-4">
     <div><h2 className="font-semibold text-slate-100">Connect your existing POS</h2><p className="text-[11px] text-slate-500">Keep using your current POS. CSV / Excel sales are imported to a reconciliation inbox; they do not become live orders or revenue until verified.</p></div>
     {error && <div role="alert" className="rounded-lg border border-rose-500/30 p-2 text-xs text-rose-300">{error}</div>}
+    {outlets.length>0 && <label className="block max-w-sm text-xs text-slate-400">Map connection to outlet<select value={outletId} onChange={e=>setOutletId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">{outlets.map(item=><option key={item.id} value={item.id}>{item.name} · {item.code}{item.is_default?' (Default)':''}</option>)}</select></label>}
     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
       <label className="text-xs text-slate-400">Provider<select value={provider} onChange={e=>setProvider(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100">{providers.map(group=><optgroup key={group.group} label={group.group}>{group.values.map(([value,label])=><option key={value} value={value}>{label}</option>)}</optgroup>)}</select></label>
       <label className="text-xs text-slate-400">Connection name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} maxLength={120} placeholder="Main outlet POS" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"/></label>
