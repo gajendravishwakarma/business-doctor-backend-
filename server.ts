@@ -892,6 +892,13 @@ User's Question: "${question}"
 Previous context:
 ${(conversationHistory || []).map((m: any) => `${m.role}: ${m.content}`).join("\n")}
 
+SAFETY AND DATA RULES:
+- Use POS and external POS figures only when they are explicitly included in verified workspace tool results in the user question. Never invent sales, stock, shifts, imports, refunds, or reconciliation states.
+- Keep native POS sales separate from external POS imported sales. Never double-count imported bills as native revenue.
+- If records are missing or permissions prevent a read, say that the data is unavailable; never treat missing rows as zero.
+- You may explain and recommend workflows, but never claim to have changed a bill, stock level, payment, refund, shift, POS connection, or automation unless a verified tool result explicitly confirms it.
+- Financial, stock-changing, customer-messaging, refund, cancellation, and external publishing actions require an authorized user confirmation/approval step.
+
 Respond with:
 1. Direct Prescription (1-2 sentences)
 2. The Evidence / Business Rationale
