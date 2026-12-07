@@ -1,0 +1,7 @@
+drop policy if exists external_pos_outlet_mappings_member_read on public.external_pos_outlet_mappings;
+create policy external_pos_outlet_mappings_member_read on public.external_pos_outlet_mappings for select to authenticated
+using(public.can_access_business_outlet(business_id,outlet_id));
+
+drop policy if exists external_pos_product_mappings_member_read on public.external_pos_product_mappings;
+create policy external_pos_product_mappings_member_read on public.external_pos_product_mappings for select to authenticated
+using(public.can_access_business_outlet(business_id,outlet_id));
