@@ -30,9 +30,11 @@ export const OutletStockPanel:React.FC<{businessId:string}>=({businessId})=>{
   if(o.error||p.error){setError(o.error?.message||p.error?.message||'Could not load outlet stock setup');return;}
   const outletRows=(o.data||[]) as Outlet[];
   setOutlets(outletRows);setProducts((p.data||[]) as Product[]);
-  setOutletId(current=>current||outletRows.find(x=>x.is_default)?.id||outletRows[0]?.id||'');
-  setFromOutlet(current=>current||outletRows.find(x=>x.is_default)?.id||outletRows[0]?.id||'');
-  setToOutlet(current=>current||outletRows.find(x=>x.id!== (outletRows.find(y=>y.is_default)?.id||outletRows[0]?.id))?.id||'');
+  const defaultId=outletRows.find(x=>x.is_default)?.id||outletRows[0]?.id||'';
+  const otherId=outletRows.find(x=>x.id!==defaultId)?.id||'';
+  setOutletId(current=>outletRows.some(x=>x.id===current)?current:defaultId);
+  setFromOutlet(current=>outletRows.some(x=>x.id===current)?current:defaultId);
+  setToOutlet(current=>outletRows.some(x=>x.id===current)?current:otherId);
  },[client,businessId]);
 
  const loadRows=useCallback(async()=>{
