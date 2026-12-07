@@ -44,8 +44,8 @@ export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR'
     if (outletResult.error) { setError(outletResult.error.message); return; }
     const outletRows = (outletResult.data || []) as Outlet[];
     setOutlets(outletRows);
-    setOutletId(current => current || outletRows.find(item=>item.is_default)?.id || outletRows[0]?.id || '');
-    setSelectedId(current => current || rows[0]?.id || '');
+    setOutletId(current => outletRows.some(item=>item.id===current)?current:outletRows.find(item=>item.is_default)?.id || outletRows[0]?.id || '');
+    setSelectedId(current => rows.some(item=>item.id===current)?current:rows[0]?.id || '');
   },[client,businessId]);
 
   useEffect(()=>{ void load(); },[load]);
