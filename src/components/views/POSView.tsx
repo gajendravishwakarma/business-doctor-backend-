@@ -79,8 +79,8 @@ export const POSView: React.FC = () => {
         .eq('business_id',business.id).eq('status','active').order('is_default',{ascending:false}).order('name');
       if (outletResult.error) throw outletResult.error;
       setOutlets(outletResult.data || []);
-      const activeOutletId = selectedOutletId || outletResult.data?.find((x:any)=>x.is_default)?.id || outletResult.data?.[0]?.id || '';
-      setSelectedOutletId(current => current || activeOutletId);
+      const activeOutletId = (outletResult.data || []).some((x:any)=>x.id===selectedOutletId) ? selectedOutletId : outletResult.data?.find((x:any)=>x.is_default)?.id || outletResult.data?.[0]?.id || '';
+      setSelectedOutletId(activeOutletId);
       const outletStock = activeOutletId ? await client.from('outlet_inventory').select('product_id,quantity_on_hand,quantity_reserved').eq('business_id',business.id).eq('outlet_id',activeOutletId) : {data:[],error:null};
       if (outletStock.error) throw outletStock.error;
       const stockByProduct = new Map((outletStock.data || []).map((row:any)=>[row.product_id,Math.max(0,Number(row.quantity_on_hand||0)-Number(row.quantity_reserved||0))]));
