@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getSupabaseClient } from '../../lib/supabase';
 
 type Draft = { id:string; rpcName:string; rpcArgs:Record<string,any>; createdAt:string; status?:string };
@@ -9,6 +9,7 @@ export const OfflinePosQueue: React.FC<{businessId:string}> = ({businessId}) => 
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [syncing,setSyncing]=useState(false);
   const [message,setMessage]=useState('');
+  const busy=useRef(false);
   const read=useCallback(():Draft[]=>{
     try { const value=JSON.parse(localStorage.getItem(storageKey(businessId))||'[]'); return Array.isArray(value)?value:[]; }
     catch { return []; }
@@ -17,10 +18,10 @@ export const OfflinePosQueue: React.FC<{businessId:string}> = ({businessId}) => 
   useEffect(()=>{refresh();window.addEventListener('online',refresh);window.addEventListener('storage',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('storage',refresh);};},[refresh]);
 
   const sync=useCallback(async()=>{
-    if(!client || !navigator.onLine || syncing) return;
+    if(!client || !navigator.onLine || busy.current) return;
     const queue=read();
     if(!queue.length) return;
-    setSyncing(true);setMessage('');
+    busy.current=true;setSyncing(true);setMessage('');
     const remaining:Draft[]=[];
     let completed=0;
     for(const draft of queue){
@@ -37,8 +38,8 @@ export const OfflinePosQueue: React.FC<{businessId:string}> = ({businessId}) => 
     try { localStorage.setItem(storageKey(businessId),JSON.stringify(remaining)); } catch {}
     setDrafts(remaining);
     setMessage(completed?completed+' offline draft(s) synced successfully. '+(remaining.length?'Some drafts need attention.':''):(remaining.length?'Drafts remain queued; check connection and try again.':''));
-    setSyncing(false);
-  },[client,businessId,read,syncing]);
+    busy.current=false;setSyncing(false);
+  },[client,businessId,read]);
 
   useEffect(()=>{if(navigator.onLine)void sync();window.addEventListener('online',sync);return()=>window.removeEventListener('online',sync);},[sync]);
   if(!drafts.length && !message) return null;
