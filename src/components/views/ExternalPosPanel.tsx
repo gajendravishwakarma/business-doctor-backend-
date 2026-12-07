@@ -1,0 +1,122 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { getSupabaseClient } from '../../lib/supabase';
+
+type Props = { businessId: string; currency?: string };
+type Connection = { id: string; provider: string; display_name: string; status: string; external_account_id?: string | null; last_synced_at?: string | null; last_error?: string | null };
+
+const providers = [
+  { group: 'Restaurant POS', values: [['petpooja','Petpooja'],['posist','Posist'],['rista','Rista']] },
+  { group: 'Retail / Billing', values: [['gofrugal','GoFrugal'],['marg','Marg'],['zoho','Zoho'],['vyapar','Vyapar'],['mybillbook','myBillBook']] },
+  { group: 'Other', values: [['generic_csv','Generic CSV / Excel'],['custom_api','Custom API']] },
+];
+
+export const ExternalPosPanel: React.FC<Props> = ({ businessId, currency = 'INR' }) => {
+  const client = getSupabaseClient();
+  const [connections,setConnections] = useState<Connection[]>([]);
+  const [provider,setProvider] = useState('petpooja');
+  const [displayName,setDisplayName] = useState('');
+  const [accountId,setAccountId] = useState('');
+  const [selectedId,setSelectedId] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [importing,setImporting] = useState(false);
+  const [error,setError] = useState('');
+  const [report,setReport] = useState<any>(null);
+
+  const load = useCallback(async () => {
+    if (!client || !businessId) return;
+    const {data,error:loadError} = await client.from('external_pos_connections')
+      .select('id,provider,display_name,status,external_account_id,last_synced_at,last_error')
+      .eq('business_id',businessId).order('created_at',{ascending:false}).limit(100);
+    if (loadError) { setError(loadError.message); return; }
+    const rows = (data || []) as Connection[];
+    setConnections(rows);
+    setSelectedId(current => current || rows[0]?.id || '');
+  },[client,businessId]);
+
+  useEffect(()=>{ void load(); },[load]);
+
+  const register = async () => {
+    if (!client || !displayName.trim()) return;
+    setSaving(true); setError(''); setReport(null);
+    try {
+      const {data,error:rpcError} = await client.rpc('register_external_pos_connection',{
+        p_business_id:businessId,p_provider:provider,p_display_name:displayName.trim(),
+        p_external_account_id:accountId.trim() || null,p_outlet_id:null,p_credential_ref:null,
+        p_field_mapping:{import_mode:'csv_or_provider_adapter',currency},
+      });
+      if (rpcError) throw rpcError;
+      if (!data) throw new Error('Connection registration returned no ID.');
+      setSelectedId(String(data)); setDisplayName(''); setAccountId('');
+      setReport({message:'Connection profile saved. Official provider authentication and automatic sync still require that provider adapter/API access.'});
+      await load();
+    } catch(e:any) { setError(e?.message || 'Could not save POS connection.'); }
+    finally { setSaving(false); }
+  };
+
+  const importFile = async (file?: File) => {
+    if (!file || !client) return;
+    if (!selectedId) { setError('Create or select a POS connection first.'); return; }
+    setImporting(true); setError(''); setReport(null);
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(),{type:'array',cellDates:true});
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      if (!sheet) throw new Error('No readable worksheet found.');
+      const rows = XLSX.utils.sheet_to_json<Record<string,any>>(sheet,{defval:'',raw:false});
+      if (!rows.length) throw new Error('No sales rows found.');
+      if (rows.length > 1000) throw new Error('Import one batch of up to 1,000 rows at a time.');
+      const pick = (row:Record<string,any>,keys:string[]) => {
+        const normalized = new Map(Object.entries(row).map(([key,value])=>[key.trim().toLowerCase().replace(/[\\s-]+/g,'_'),value]));
+        for (const key of keys) { const value=normalized.get(key); if(value!==undefined && value!=='') return value; }
+        return '';
+      };
+      const sales = rows.map((row,index)=>{
+        const number = (keys:string[]) => {
+          const raw=String(pick(row,keys)).replace(/[,₹\\s]/g,'');
+          if(!raw) return 0;
+          const parsed=Number(raw);
+          return Number.isFinite(parsed)?parsed:null;
+        };
+        const rawDate=pick(row,['ordered_at','date','bill_date','invoice_date','created_at']);
+        const parsedDate=rawDate?new Date(String(rawDate)):null;
+        return {
+          external_sale_id:String(pick(row,['external_sale_id','sale_id','bill_no','bill_number','invoice_no','invoice_number','order_id','order_number'])).trim(),
+          total:number(['total','grand_total','net_amount','amount','bill_amount']),
+          subtotal:number(['subtotal','sub_total','gross_amount']),
+          discount:number(['discount','discount_amount']),
+          tax:number(['tax','gst','tax_amount','gst_amount']),
+          ordered_at:parsedDate && !Number.isNaN(parsedDate.getTime())?parsedDate.toISOString():null,
+          external_outlet_id:String(pick(row,['outlet_id','branch_id','store_id'])||'').trim()||null,
+          payment_method:String(pick(row,['payment_method','payment_mode','tender_type'])||'').trim()||null,
+          payment_status:String(pick(row,['payment_status','status'])||'').trim()||null,
+          currency:String(pick(row,['currency'])||currency),
+          source_row:index+2,
+        };
+      });
+      const {data,error:rpcError}=await client.rpc('ingest_external_pos_sales',{
+        p_business_id:businessId,p_connection_id:selectedId,p_source_type:'csv',p_sales:sales,
+      });
+      if(rpcError) throw rpcError;
+      setReport(Array.isArray(data)?data[0]:data);
+      await load();
+    } catch(e:any) { setError(e?.message || 'Import failed.'); }
+    finally { setImporting(false); }
+  };
+
+  return <section className="space-y-4 rounded-2xl border border-cyan-500/20 bg-slate-900/70 p-4">
+    <div><h2 className="font-semibold text-slate-100">Connect your existing POS</h2><p className="text-[11px] text-slate-500">Keep using your current POS. CSV / Excel sales are imported to a reconciliation inbox; they do not become live orders or revenue until verified.</p></div>
+    {error && <div role="alert" className="rounded-lg border border-rose-500/30 p-2 text-xs text-rose-300">{error}</div>}
+    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <label className="text-xs text-slate-400">Provider<select value={provider} onChange={e=>setProvider(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100">{providers.map(group=><optgroup key={group.group} label={group.group}>{group.values.map(([value,label])=><option key={value} value={value}>{label}</option>)}</optgroup>)}</select></label>
+      <label className="text-xs text-slate-400">Connection name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} maxLength={120} placeholder="Main outlet POS" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"/></label>
+      <label className="text-xs text-slate-400">External account / store ID<input value={accountId} onChange={e=>setAccountId(e.target.value)} maxLength={120} placeholder="Optional provider ID" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"/></label>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" onClick={()=>void register()} disabled={saving || !displayName.trim()} className="rounded-lg bg-cyan-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">{saving?'Saving…':'Save POS connection'}</button>
+      <select aria-label="Select existing POS connection" value={selectedId} onChange={e=>setSelectedId(e.target.value)} className="min-w-[220px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"><option value="">Select saved connection</option>{connections.map(item=><option key={item.id} value={item.id}>{item.display_name} · {item.provider}</option>)}</select>
+      <label className="cursor-pointer rounded-lg border border-slate-600 px-4 py-2 text-xs text-slate-200 hover:bg-slate-800">{importing?'Importing…':'Import CSV / Excel'}<input type="file" accept=".csv,.xlsx,.xls" disabled={importing || !selectedId} onChange={e=>{const file=e.target.files?.[0];if(file)void importFile(file);e.currentTarget.value='';}} className="hidden"/></label>
+    </div>
+    {connections.length>0 && <div className="grid gap-2 md:grid-cols-2">{connections.map(item=><div key={item.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs"><div className="flex justify-between gap-2"><b className="text-slate-200">{item.display_name}</b><span className="text-amber-300">{item.status}</span></div><p className="mt-1 text-slate-500">{item.provider}{item.external_account_id?' · '+item.external_account_id:''}</p><p className="mt-1 text-[10px] text-slate-600">{item.last_synced_at?'Last import: '+new Date(item.last_synced_at).toLocaleString('en-IN'):'No import yet'}</p></div>)}</div>}
+    {report && <div role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-xs text-emerald-200">{report.message || 'Import complete: '+(report.inserted||0)+' new rows, '+(report.duplicates||0)+' duplicates, '+(report.rejected||0)+' rejected. Reconciliation is required before accounting import.'}</div>}
+  </section>;
+};
