@@ -525,17 +525,47 @@ Return STRICT JSON matching this schema:
   "confidence": number
 }`;
 
-      const aiResponse = await ai.models.generateContent({
-        model: "gemini-3.7-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.1,
-        },
-      });
+      // Provider resilience: retry transient overloads, then try stable fallback models.
+      // If every model is unavailable, continue into the deterministic HTML/JSON-LD extractor below.
+      let extracted: any = null;
+      const extractionModels = ["gemini-3.7-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+      let lastModelError: any = null;
 
-      const extracted = JSON.parse(aiResponse.text || "{}");
+      for (const model of extractionModels) {
+        let modelSucceeded = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const aiResponse = await ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                responseMimeType: "application/json",
+                temperature: 0.1,
+              },
+            });
+            const responseText = (aiResponse.text || "").trim().replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "");
+            extracted = JSON.parse(responseText || "{}");
+            modelSucceeded = true;
+            break;
+          } catch (modelError: any) {
+            lastModelError = modelError;
+            const status = Number(modelError?.status || modelError?.code || modelError?.response?.status || 0);
+            const message = String(modelError?.message || "").toLowerCase();
+            const transient = [408, 429, 500, 502, 503, 504].includes(status) ||
+              /high demand|temporar|overload|rate.?limit|unavailable|deadline|timeout/.test(message);
+            // Retry only transient failures. A missing/retired model moves directly to the next fallback.
+            if (!transient || attempt === 1) break;
+            await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 900 : 1800));
+          }
+        }
+        if (modelSucceeded) break;
+      }
 
+      if (!extracted) {
+        console.warn("All website extraction models unavailable; using verified deterministic extraction.", {
+          message: lastModelError?.message || "No model response",
+        });
+      } else {
       return res.json({
         success: true,
         url: normalizedTargetUrl,
@@ -561,6 +591,8 @@ Return STRICT JSON matching this schema:
           : ["Transaction Revenue History", "Cost of Goods Sold (COGS)", "Private Margin Spreadsheets"],
         confidence: extracted.confidence || 88,
       });
+      }
+
     }
 
     // Deterministic fallback if Gemini AI is not configured
