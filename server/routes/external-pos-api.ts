@@ -111,6 +111,16 @@ externalPosApiRouter.post("/v1/sales", async (req: Request, res: Response) => {
   const tax = sale.tax === undefined ? 0 : sale.tax;
   if (![subtotal, discount, tax].every(validMoney)) return res.status(422).json({ code: "INVALID_MONEY_FIELDS" });
 
+  const eventReceipt = await db.from("external_pos_webhook_events").insert({
+    connection_id: connection.id, event_id: eventId,
+  }).select("id").single();
+  if (eventReceipt.error?.code === "23505") {
+    return res.status(200).json({ accepted: true, duplicate: true, event_id: eventId, status: "already_received" });
+  }
+  if (eventReceipt.error || !eventReceipt.data) {
+    return res.status(500).json({ code: "EVENT_RECEIPT_FAILED" });
+  }
+
   const customer = sale.customer || {};
   const phone = typeof customer.phone === "string" ? customer.phone.replace(/[^\d+]/g, "").slice(0, 20) : null;
   const batch = await db.from("external_pos_import_batches").insert({
