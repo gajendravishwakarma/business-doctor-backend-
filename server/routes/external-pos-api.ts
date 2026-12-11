@@ -10,9 +10,10 @@ function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 function encryptionKey(): Buffer {
-  const raw = process.env.EXTERNAL_POS_API_ENCRYPTION_KEY || "";
-  if (!/^[a-f0-9]{64}$/i.test(raw)) throw new Error("EXTERNAL_POS_API_ENCRYPTION_KEY must be 32-byte hex.");
-  return Buffer.from(raw, "hex");
+  const raw = process.env.OAUTH_TOKEN_ENCRYPTION_KEY || "";
+  const key = Buffer.from(raw, "base64");
+  if (key.length !== 32) throw new Error("OAUTH_TOKEN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+  return key;
 }
 function encryptSecret(secret: string) {
   const nonce = randomBytes(12);
