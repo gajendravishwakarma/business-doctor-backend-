@@ -1272,7 +1272,7 @@ app.get("/healthz", (_req, res) => {
 app.use("/api/webhooks/whatsapp", whatsappWebhookRouter);
 app.use("/api/webhook/whatsapp", whatsappWebhookRouter);
 
-// Signed generic External POS provider webhooks and secret management\napp.use("/api/integrations/external-pos", externalPosApiRouter);\n\n// Signed generic External POS provider webhooks and secret management
+// Signed generic External POS provider webhooks and secret management
 app.use("/api/integrations/external-pos", externalPosApiRouter);
 
 // Secure first-business onboarding (authenticated owner; atomic Supabase RPC)
