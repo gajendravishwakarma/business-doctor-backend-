@@ -1,8 +1,10 @@
 -- Generic External POS API credentials and replay protection.
--- Secrets are stored as SHA-256 hashes; plaintext is returned only during rotation.
+-- Signing secrets are AES-256-GCM encrypted by the backend before storage.
 create table if not exists public.external_pos_api_secrets (
   connection_id uuid primary key references public.external_pos_connections(id) on delete cascade,
-  secret_hash text not null check (secret_hash ~ '^[a-f0-9]{64}$'),
+  secret_ciphertext text not null,
+  secret_nonce text not null,
+  secret_tag text not null,
   rotated_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
