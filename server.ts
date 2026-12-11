@@ -9,7 +9,8 @@ import { whatsappConnectorRouter } from "./server/routes/whatsapp-connector";
 import { initializeWhatsAppVault } from "./server/vault/whatsapp-vault";
 import { connectorAssistantRouter } from "./server/routes/connector-assistant";
 import { businessOnboardingRouter } from "./server/routes/business-onboarding";
-import { authRouter } from "./server/routes/auth";\nimport { externalPosApiRouter } from "./server/routes/external-pos-api";
+import { authRouter } from "./server/routes/auth";
+import { externalPosApiRouter } from "./server/routes/external-pos-api";
 
 export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
