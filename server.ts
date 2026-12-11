@@ -9,8 +9,7 @@ import { whatsappConnectorRouter } from "./server/routes/whatsapp-connector";
 import { initializeWhatsAppVault } from "./server/vault/whatsapp-vault";
 import { connectorAssistantRouter } from "./server/routes/connector-assistant";
 import { businessOnboardingRouter } from "./server/routes/business-onboarding";
-import { authRouter } from "./server/routes/auth";
-import { externalPosApiRouter } from "./server/routes/external-pos-api";
+import { authRouter } from "./server/routes/auth";\nimport { externalPosApiRouter } from "./server/routes/external-pos-api";
 
 export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -482,10 +481,7 @@ Main Page Clean Text:
 ${mainCleaned.cleanText.slice(0, 7000)}
 
 Subpages Scraped Text:
-${subpagesContent.map((sp) => `--- Subpage (${sp.url}) ---
-${sp.text}`).join("
-
-")}
+${subpagesContent.map((sp) => `--- Subpage (${sp.url}) ---\n${sp.text}`).join("\n\n")}
 
 Return STRICT JSON matching this schema:
 {
@@ -926,8 +922,7 @@ Current Business Context:
 User's Question: "${question}"
 
 Previous context:
-${(conversationHistory || []).map((m: any) => `${m.role}: ${m.content}`).join("
-")}
+${(conversationHistory || []).map((m: any) => `${m.role}: ${m.content}`).join("\n")}
 
 SAFETY AND DATA RULES:
 - Use POS and external POS figures only when they are explicitly included in verified workspace tool results in the user question. Never invent sales, stock, shifts, imports, refunds, or reconciliation states.
@@ -1276,7 +1271,7 @@ app.get("/healthz", (_req, res) => {
 app.use("/api/webhooks/whatsapp", whatsappWebhookRouter);
 app.use("/api/webhook/whatsapp", whatsappWebhookRouter);
 
-// Signed generic External POS provider webhooks and secret management
+// Signed generic External POS provider webhooks and secret management\napp.use("/api/integrations/external-pos", externalPosApiRouter);\n\n// Signed generic External POS provider webhooks and secret management
 app.use("/api/integrations/external-pos", externalPosApiRouter);
 
 // Secure first-business onboarding (authenticated owner; atomic Supabase RPC)
