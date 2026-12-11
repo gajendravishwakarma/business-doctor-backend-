@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getServerSupabaseClient, requireAuth } from "../auth";
 
 export const externalPosApiRouter = Router();
@@ -9,7 +9,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
 function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
-function safeEqualHex(left: string, right: string): boolean {
+function encryptionKey(): Buffer {\n  const raw = process.env.EXTERNAL_POS_API_ENCRYPTION_KEY || "";\n  if (!/^[a-f0-9]{64}$/i.test(raw)) throw new Error("EXTERNAL_POS_API_ENCRYPTION_KEY must be 32-byte hex.");\n  return Buffer.from(raw, "hex");\n}\nfunction encryptSecret(secret: string) {\n  const nonce = randomBytes(12);\n  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), nonce);\n  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);\n  return { secret_ciphertext: ciphertext.toString("base64"), secret_nonce: nonce.toString("base64"), secret_tag: cipher.getAuthTag().toString("base64") };\n}\nfunction decryptSecret(record: any): string {\n  const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), Buffer.from(record.secret_nonce, "base64"));\n  decipher.setAuthTag(Buffer.from(record.secret_tag, "base64"));\n  return Buffer.concat([decipher.update(Buffer.from(record.secret_ciphertext, "base64")), decipher.final()]).toString("utf8");\n}\nfunction safeEqualHex(left: string, right: string): boolean {
   if (!/^[a-f0-9]{64}$/i.test(left) || !/^[a-f0-9]{64}$/i.test(right)) return false;
   return timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
 }
