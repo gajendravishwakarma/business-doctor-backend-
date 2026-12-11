@@ -9,7 +9,7 @@ import { whatsappConnectorRouter } from "./server/routes/whatsapp-connector";
 import { initializeWhatsAppVault } from "./server/vault/whatsapp-vault";
 import { connectorAssistantRouter } from "./server/routes/connector-assistant";
 import { businessOnboardingRouter } from "./server/routes/business-onboarding";
-import { authRouter } from "./server/routes/auth";
+import { authRouter } from "./server/routes/auth";\nimport { externalPosApiRouter } from "./server/routes/external-pos-api";
 
 export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -1271,7 +1271,7 @@ app.get("/healthz", (_req, res) => {
 app.use("/api/webhooks/whatsapp", whatsappWebhookRouter);
 app.use("/api/webhook/whatsapp", whatsappWebhookRouter);
 
-// Secure first-business onboarding (authenticated owner; atomic Supabase RPC)
+// Signed generic External POS provider webhooks and secret management\napp.use("/api/integrations/external-pos", externalPosApiRouter);\n\n// Secure first-business onboarding (authenticated owner; atomic Supabase RPC)
 app.use("/api/business", businessOnboardingRouter);
 
 // ==============================================================================
