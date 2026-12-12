@@ -18,6 +18,7 @@ const PORT = Number(process.env.PORT) || 3000;
 // Restrict browser API access to the published frontend and local development.
 const allowedOrigins = new Set([
   "https://gajendravishwakarma.github.io",
+  "https://business-doctor-ai-studio.onrender.com",
   "http://localhost:5173",
   "http://127.0.0.1:5173",
 ]);
