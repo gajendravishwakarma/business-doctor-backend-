@@ -1,6 +1,6 @@
 -- Reproducible POS safety patch applied to the linked Supabase project.
--- Enforces an open shift for product/service sales, associates orders with that shift,
--- and prevents selling reserved outlet inventory.
+-- Enforces an open shift for new product/service sales, associates orders with that shift,
+-- protects reserved outlet inventory, and allows idempotent retries after shift closure.
 
 CREATE OR REPLACE FUNCTION public.create_pos_sale_at_outlet(p_business_id uuid, p_outlet_id uuid, p_register_id uuid, p_customer_id uuid, p_items jsonb, p_discount_amount numeric, p_tax_amount numeric, p_payment_method text, p_payment_status text, p_idempotency_key text, p_notes text)
  RETURNS jsonb
@@ -19,8 +19,6 @@ begin
   perform public.assert_user_outlet_access(p_business_id,p_outlet_id);
   if not exists(select 1 from public.pos_registers where business_id=p_business_id and id=p_register_id
     and outlet_id=p_outlet_id and pos_mode='native' and status='active') then raise exception 'Active Native POS register not found for this outlet'; end if;
-  select id into v_shift_id from public.pos_shifts where business_id=p_business_id and outlet_id=p_outlet_id and register_id=p_register_id and status='open' for update;
-  if v_shift_id is null then raise exception 'Open register shift required before billing'; end if;
   if p_items is null or jsonb_typeof(p_items)<>'array' or jsonb_array_length(p_items)=0 then raise exception 'At least one cart item is required'; end if;
   if coalesce(length(trim(p_idempotency_key)),0)<12 then raise exception 'A valid idempotency key is required'; end if;
   if p_payment_method not in ('cash','upi','card','bank_transfer','credit') then raise exception 'Unsupported payment method'; end if;
@@ -30,6 +28,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_business_id::text,0));
   select * into v_existing from public.orders where business_id=p_business_id and idempotency_key=p_idempotency_key;
   if found then return jsonb_build_object('order_id',v_existing.id,'order_number',v_existing.order_number,'subtotal',v_existing.subtotal,'discount',v_existing.discount,'tax',v_existing.tax,'total',v_existing.total,'payment_status',v_existing.payment_status,'idempotent_replay',true); end if;
+  select id into v_shift_id from public.pos_shifts where business_id=p_business_id and outlet_id=p_outlet_id and register_id=p_register_id and status='open' for update;
+  if v_shift_id is null then raise exception 'Open register shift required before billing'; end if;
   select currency into v_currency from public.businesses where id=p_business_id;
   if not found then raise exception 'Business not found'; end if;
   if p_customer_id is not null then
@@ -104,8 +104,6 @@ declare
 begin
   perform public.assert_user_outlet_access(p_business_id,p_outlet_id);
   if not exists(select 1 from public.pos_registers where business_id=p_business_id and id=p_register_id and outlet_id=p_outlet_id and pos_mode='native' and status='active') then raise exception 'Active Native POS register not found for this outlet'; end if;
-  select id into v_shift_id from public.pos_shifts where business_id=p_business_id and outlet_id=p_outlet_id and register_id=p_register_id and status='open' for update;
-  if v_shift_id is null then raise exception 'Open register shift required before billing'; end if;
   if p_items is null or jsonb_typeof(p_items)<>'array' or jsonb_array_length(p_items)=0 then raise exception 'At least one service is required'; end if;
   if coalesce(length(trim(p_idempotency_key)),0)<12 then raise exception 'A valid idempotency key is required'; end if;
   if p_payment_method not in ('cash','upi','card','bank_transfer','credit') then raise exception 'Unsupported payment method'; end if;
@@ -113,6 +111,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_business_id::text||':'||p_outlet_id::text,0));
   select * into v_existing from public.orders where business_id=p_business_id and idempotency_key=p_idempotency_key;
   if found then return jsonb_build_object('order_id',v_existing.id,'order_number',v_existing.order_number,'subtotal',v_existing.subtotal,'discount',v_existing.discount,'tax',v_existing.tax,'total',v_existing.total,'payment_status',v_existing.payment_status,'idempotent_replay',true); end if;
+  select id into v_shift_id from public.pos_shifts where business_id=p_business_id and outlet_id=p_outlet_id and register_id=p_register_id and status='open' for update;
+  if v_shift_id is null then raise exception 'Open register shift required before billing'; end if;
   select currency into v_currency from public.businesses where id=p_business_id;
   if not found then raise exception 'Business not found'; end if;
   if p_customer_id is not null then select name into v_customer_name from public.customers where id=p_customer_id and business_id=p_business_id; if not found then raise exception 'Customer does not belong to this business'; end if; end if;
